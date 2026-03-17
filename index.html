@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+</head>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  #ui {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    background: rgba(0,0,0,0.7);
+    color: white;
+    padding: 10px;
+    font-family: monospace;
+    border-radius: 5px;
+  }
+
+  button {
+    margin: 2px;
+  }
+</style>
+<body>
+
+<canvas id="glcanvas"></canvas>
+
+<div id="ui">
+  <div>
+    <button id="toggleShading">Toggle Shading</button>
+    <button id="toggleLighting">Toggle Lighting</button>
+  </div>
+
+  <div>
+    Ambient:
+    <button id="ambientPlus">+</button>
+    <button id="ambientMinus">-</button>
+  </div>
+
+  <div>
+    Linear:
+    <button id="linearPlus">+</button>
+    <button id="linearMinus">-</button>
+  </div>
+
+  <div>
+    Quadratic:
+    <button id="quadPlus">+</button>
+    <button id="quadMinus">-</button>
+  </div>
+
+  <div>
+    <label>
+      <input type="checkbox" id="rotateCheckbox" checked>
+      Rotation
+    </label>
+  </div>
+</div>
+
+<script src="main.js"></script>
+</body>
+</html>
