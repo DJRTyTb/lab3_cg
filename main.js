@@ -3,6 +3,41 @@ const gl = canvas.getContext("webgl2");
 
 if (!gl) alert("WebGL2 not supported");
 
+let progPhong, progGouraud;
+let phongUniforms, gouraudUniforms;
+
+// ================= SETTINGS =================
+
+const SHADING = {
+    GOURAUD: 0,   // per-vertex
+    PHONG: 1      // per-fragment
+};
+
+const LIGHTING = {
+    LAMBERT: 0,
+    PHONG: 1,
+    BLINN: 2,
+    TOON: 3
+};
+
+let currentShading = SHADING.GOURAUD;
+let currentLighting = LIGHTING.LAMBERT;
+
+let anglex = 0;
+let angley = 0;
+let anglez = 0;
+
+let lightPos = [-1.6, -1.0, -1.0];
+
+let ambientPower = 0.2;
+let baseColor = [0.2, 0.9, 0.3];
+
+let attConstant = 1.0;
+let attLinear = 0.0;
+let attQuadratic = 0.0;
+
+let isRotating = true;
+
 function resizeCanvas() {
     canvas.width = window.innerWidth;
     canvas.height = window.innerHeight;
@@ -14,38 +49,19 @@ resizeCanvas();
 
 gl.enable(gl.DEPTH_TEST);
 
-let anglex = 0;
-let angley = 0;
-let anglez = 0;
-
-let lightPos = [-1.6, -1.0, -1.0];
-let ambientPower = 0.2;
-let usePhongModel = 1;
-
-let baseColor = [0.2, 0.9, 0.3];
-
-let attConstant = 1.0;
-let attLinear = 0.0;
-let attQuadratic = 0.0;
-
-let isRotating = true;
-
-document.getElementById("rotateCheckbox").addEventListener("change", (e) => {
+document.getElementById("rotateCheckbox").onchange = e => {
     isRotating = e.target.checked;
-});
-
-document.getElementById("toggleLighting").onclick = () => {
-    usePhongModel = 1 - usePhongModel;
 };
 
 document.getElementById("toggleShading").onclick = () => {
-    if (currentProgram === progPhong) {
-        currentProgram = progGouraud;
-        currentUniforms = gouraudUniforms;
-    } else {
-        currentProgram = progPhong;
-        currentUniforms = phongUniforms;
-    }
+    currentShading =
+        (currentShading === SHADING.PHONG)
+        ? SHADING.GOURAUD
+        : SHADING.PHONG;
+};
+
+document.getElementById("toggleLighting").onclick = () => {
+    currentLighting = (currentLighting + 1) % 4;
 };
 
 document.getElementById("ambientPlus").onclick = () => ambientPower = Math.min(1, ambientPower + 0.02);
@@ -56,6 +72,66 @@ document.getElementById("linearMinus").onclick = () => attLinear = Math.max(0, a
 
 document.getElementById("quadPlus").onclick = () => attQuadratic = Math.min(1, attQuadratic + 0.01);
 document.getElementById("quadMinus").onclick = () => attQuadratic = Math.max(0, attQuadratic - 0.01);
+
+// ================= SHADERS =================
+
+async function loadShader(url){
+    const res = await fetch(url);
+    return await res.text();
+}
+
+/**
+ * Создаёт shader program
+ */
+function createProgram(vsSource, fsSource){
+    function compile(type, src){
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+
+        if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)){
+            console.error(gl.getShaderInfoLog(s));
+        }
+
+        return s;
+    }
+
+    const program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, vsSource));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fsSource));
+    gl.linkProgram(program);
+
+    return program;
+}
+
+function getUniforms(prog){
+    return {
+        model: gl.getUniformLocation(prog,"uModel"),
+        projection: gl.getUniformLocation(prog,"uProjection"),
+        lightPos: gl.getUniformLocation(prog,"uLightPos"),
+        ambientPower: gl.getUniformLocation(prog,"uAmbientPower"),
+        baseColor: gl.getUniformLocation(prog,"uBaseColor"),
+        shadingModel: gl.getUniformLocation(prog,"uShadingModel"),
+        lightingModel: gl.getUniformLocation(prog,"uLightingModel"),
+        attConst: gl.getUniformLocation(prog,"uAttenuationConstant"),
+        attLin: gl.getUniformLocation(prog,"uAttenuationLinear"),
+        attQuad: gl.getUniformLocation(prog,"uAttenuationQuadratic")
+    };
+}
+
+// ================= MATRICES =================
+
+function createPerspectiveMatrix(fov, aspect, near, far) {
+    const f = 1 / Math.tan(fov / 2);
+    const nf = 1 / (near - far);
+
+    return new Float32Array([
+        f/aspect,0,0,0,
+        0,f,0,0,
+        0,0,(far+near)*nf,-1,
+        0,0,(2*far*near)*nf,0
+    ]);
+}
 
 function createTransformMatrix(ax, ay, az, sx, sy, sz, tx, ty, tz) {
     const cx = Math.cos(ax), sx_ = Math.sin(ax);
@@ -82,155 +158,7 @@ function createTransformMatrix(ax, ay, az, sx, sy, sz, tx, ty, tz) {
     return m;
 }
 
-function createPerspectiveMatrix(fov, aspect, near, far) {
-    const f = 1 / Math.tan(fov / 2);
-    const nf = 1 / (near - far);
-
-    return new Float32Array([
-        f/aspect,0,0,0,
-        0,f,0,0,
-        0,0,(far+near)*nf,-1,
-        0,0,(2*far*near)*nf,0
-    ]);
-}
-
-const vsPhong = `#version 300 es
-in vec3 aPosition;
-in vec3 aNormal;
-uniform mat4 uModel;
-uniform mat4 uProjection;
-out vec3 vPos;
-out vec3 vNormal;
-void main() {
-    vec4 worldPos = uModel * vec4(aPosition,1.0);
-    vPos = worldPos.xyz;
-    vNormal = normalize(mat3(uModel)*aNormal);
-    gl_Position = uProjection * worldPos;
-}`;
-
-const fsPhong = `#version 300 es
-precision mediump float;
-in vec3 vPos;
-in vec3 vNormal;
-out vec4 outColor;
-
-uniform vec3 uLightPos;
-uniform float uAmbientPower;
-uniform int uUsePhong;
-uniform vec3 uBaseColor;
-uniform float uAttenuationConstant;
-uniform float uAttenuationLinear;
-uniform float uAttenuationQuadratic;
-
-void main() {
-    vec3 ambient = uAmbientPower * uBaseColor;
-
-    vec3 lightDir = uLightPos - vPos;
-    float dist = length(lightDir);
-    lightDir = normalize(lightDir);
-
-    float att = 1.0 / (uAttenuationConstant + uAttenuationLinear*dist + uAttenuationQuadratic*dist*dist);
-
-    float diff = max(dot(vNormal, lightDir), 0.0);
-    vec3 color = ambient + diff * uBaseColor * att;
-
-    if(uUsePhong==1){
-        vec3 viewDir = normalize(-vPos);
-        vec3 reflectDir = reflect(-lightDir, vNormal);
-        float spec = pow(max(dot(viewDir, reflectDir),0.0),32.0);
-        color += spec * att;
-    }
-
-    outColor = vec4(color,1.0);
-}`;
-
-const vsGouraud = `#version 300 es
-in vec3 aPosition;
-in vec3 aNormal;
-
-uniform mat4 uModel;
-uniform mat4 uProjection;
-uniform vec3 uLightPos;
-uniform float uAmbientPower;
-uniform int uUsePhong;
-uniform vec3 uBaseColor;
-uniform float uAttenuationConstant;
-uniform float uAttenuationLinear;
-uniform float uAttenuationQuadratic;
-
-out vec3 vColor;
-
-void main(){
-    vec4 worldPos = uModel * vec4(aPosition,1.0);
-    vec3 normal = normalize(mat3(uModel)*aNormal);
-
-    vec3 lightDir = uLightPos - worldPos.xyz;
-    float dist = length(lightDir);
-    lightDir = normalize(lightDir);
-
-    float att = 1.0 / (uAttenuationConstant + uAttenuationLinear*dist + uAttenuationQuadratic*dist*dist);
-
-    float diff = max(dot(normal, lightDir), 0.0);
-
-    vec3 color = uAmbientPower*uBaseColor + diff*uBaseColor*att;
-
-    if(uUsePhong==1){
-        vec3 viewDir = normalize(-worldPos.xyz);
-        vec3 reflectDir = reflect(-lightDir, normal);
-        float spec = pow(max(dot(viewDir, reflectDir),0.0),32.0);
-        color += spec * att;
-    }
-
-    vColor = color;
-    gl_Position = uProjection * worldPos;
-}`;
-
-const fsGouraud = `#version 300 es
-precision mediump float;
-in vec3 vColor;
-out vec4 outColor;
-void main(){
-    outColor = vec4(vColor,1.0);
-}`;
-
-function createShader(type, src){
-    const s=gl.createShader(type);
-    gl.shaderSource(s,src);
-    gl.compileShader(s);
-    return s;
-}
-
-function createProgram(vs,fs){
-    const p=gl.createProgram();
-    gl.attachShader(p,createShader(gl.VERTEX_SHADER,vs));
-    gl.attachShader(p,createShader(gl.FRAGMENT_SHADER,fs));
-    gl.linkProgram(p);
-    return p;
-}
-
-const progPhong = createProgram(vsPhong, fsPhong);
-const progGouraud = createProgram(vsGouraud, fsGouraud);
-
-function getUniforms(prog){
-    return {
-        model: gl.getUniformLocation(prog,"uModel"),
-        projection: gl.getUniformLocation(prog,"uProjection"),
-        lightPos: gl.getUniformLocation(prog,"uLightPos"),
-        ambientPower: gl.getUniformLocation(prog,"uAmbientPower"),
-        usePhong: gl.getUniformLocation(prog,"uUsePhong"),
-        baseColor: gl.getUniformLocation(prog,"uBaseColor"),
-        attConst: gl.getUniformLocation(prog,"uAttenuationConstant"),
-        attLin: gl.getUniformLocation(prog,"uAttenuationLinear"),
-        attQuad: gl.getUniformLocation(prog,"uAttenuationQuadratic")
-    };
-}
-
-let currentProgram = progPhong;
-let phongUniforms = getUniforms(progPhong);
-let gouraudUniforms = getUniforms(progGouraud);
-let currentUniforms = phongUniforms;
-
-// ================= OBJ + MESH =================
+// ================= OBJ =================
 
 async function loadOBJ(url){
     const res=await fetch(url);
@@ -279,6 +207,39 @@ async function loadOBJ(url){
     };
 }
 
+// ================= INIT =================
+
+let program, uniforms;
+let objects=[];
+
+async function init(){
+    const phongVS = await loadShader("./shaders/phong_vertex.glsl");
+    const phongFS = await loadShader("./shaders/phong_fragment.glsl");
+
+    const gouraudVS = await loadShader("./shaders/gouraud_vertex.glsl");
+    const gouraudFS = await loadShader("./shaders/gouraud_fragment.glsl");
+
+    progPhong = createProgram(phongVS, phongFS);
+    progGouraud = createProgram(gouraudVS, gouraudFS);
+
+    phongUniforms = getUniforms(progPhong);
+    gouraudUniforms = getUniforms(progGouraud);
+
+    const snowman = await loadOBJ("./models/Snowman.obj");
+    const cube    = await loadOBJ("./models/cube.obj");
+    const chess   = await loadOBJ("./models/Chess.obj");
+    const house   = await loadOBJ("./models/House.obj");
+
+    objects.push(
+        { mesh: createMesh(snowman), tx: -3, ty: -1, tz: -6, scale: 0.5 },
+        { mesh: createMesh(cube),    tx:  0, ty: -1, tz: -6, scale: 0.5 },
+        { mesh: createMesh(chess),   tx:  3, ty: -1, tz: -6, scale: 0.2 },
+        { mesh: createMesh(house),   tx:  0, ty:  1, tz: -10, scale: 0.5 }
+    );
+
+    requestAnimationFrame(render);
+}
+
 function createMesh(data){
     const vao=gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -300,47 +261,58 @@ function createMesh(data){
     return {vao,count:data.indices.length};
 }
 
-let objects=[];
-
-async function init(){
-    const snowman = await loadOBJ("./models/Snowman.obj");
-    const cube = await loadOBJ("./models/cube.obj");
-    const chess = await loadOBJ("./models/Chess.obj");
-    const house = await loadOBJ("./models/House.obj");
-
-    objects.push({mesh:createMesh(snowman),tx:0,ty:-0.3,tz:-3,scale:0.4});
-    objects.push({mesh:createMesh(cube),tx:-1,ty:-0.3,tz:-3,scale:0.4});
-    objects.push({mesh:createMesh(chess),tx:-1.5,ty:0.4,tz:-4,scale:0.3});
-    objects.push({mesh:createMesh(house),tx:3,ty:-0.7,tz:-7,scale:0.5});
-
-    requestAnimationFrame(render);
-}
-
 // ================= RENDER =================
 
 function render(){
+    if (!phongUniforms || !gouraudUniforms) {
+        requestAnimationFrame(render);
+        return;
+    }
+
     gl.clearColor(0,0,0,1);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
 
-    const aspect=canvas.width/canvas.height;
-    const projection=createPerspectiveMatrix(Math.PI/4,aspect,0.1,100);
+    const projection = createPerspectiveMatrix(
+        Math.PI/4,
+        canvas.width/canvas.height,
+        0.1,
+        100
+    );
+
+    let currentProgram = null;
+    let currentUniforms = null;
+
+    if(currentShading === SHADING.PHONG && progPhong){
+        currentProgram = progPhong;
+        currentUniforms = phongUniforms;
+    }
+    else if(currentShading === SHADING.GOURAUD && progGouraud){
+        currentProgram = progGouraud;
+        currentUniforms = gouraudUniforms;
+    }
+
+    if(!currentProgram || !currentUniforms){
+        requestAnimationFrame(render);
+        return;
+    }
 
     gl.useProgram(currentProgram);
-    gl.uniformMatrix4fv(currentUniforms.projection,false,projection);
 
+    gl.uniformMatrix4fv(currentUniforms.projection,false,projection);
     gl.uniform3fv(currentUniforms.lightPos, lightPos);
     gl.uniform1f(currentUniforms.ambientPower, ambientPower);
-    gl.uniform1i(currentUniforms.usePhong, usePhongModel);
     gl.uniform3fv(currentUniforms.baseColor, baseColor);
+    gl.uniform1i(currentUniforms.lightingModel, currentLighting);
+
     gl.uniform1f(currentUniforms.attConst, attConstant);
     gl.uniform1f(currentUniforms.attLin, attLinear);
     gl.uniform1f(currentUniforms.attQuad, attQuadratic);
 
     for(const obj of objects){
-        const model=createTransformMatrix(
-            anglex,angley,anglez,
-            obj.scale,obj.scale,obj.scale,
-            obj.tx,obj.ty,obj.tz
+        const model = createTransformMatrix(
+            anglex, angley, anglez,
+            obj.scale, obj.scale, obj.scale,
+            obj.tx, obj.ty, obj.tz
         );
 
         gl.uniformMatrix4fv(currentUniforms.model,false,model);
@@ -354,7 +326,29 @@ function render(){
         anglez+=0.005;
     }
 
+    updateUI();
     requestAnimationFrame(render);
+}
+
+function updateUI(){
+
+    const shadingName =
+        currentShading === SHADING.PHONG
+        ? "Phong (fragment)"
+        : "Gouraud (vertex)";
+
+    const lightingName =
+        currentLighting === LIGHTING.LAMBERT ? "Lambert" :
+        currentLighting === LIGHTING.PHONG ? "Phong" :
+        currentLighting === LIGHTING.BLINN ? "Blinn-Phong" :
+        "Toon";
+
+    document.getElementById("status").innerText =
+        "Shading: " + shadingName + "\n" +
+        "Lighting: " + lightingName + "\n" +
+        "Ambient: " + ambientPower.toFixed(2) + "\n" +
+        "Linear: " + attLinear.toFixed(2) + "\n" +
+        "Quadratic: " + attQuadratic.toFixed(2);
 }
 
 init();
